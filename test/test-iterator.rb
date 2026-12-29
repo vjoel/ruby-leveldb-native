@@ -98,7 +98,7 @@ class TestIterator < Minitest::Test
     assert_nil iter.invalid_reason
     assert_equal %w{9 9}, iter.next
     assert_equal -1, iter.invalid_reason
-    assert_equal nil, iter.next
+    assert_nil iter.next
     assert_equal -1, iter.invalid_reason
   end
 end
