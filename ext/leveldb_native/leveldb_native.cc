@@ -59,6 +59,7 @@ typedef struct bound_snapshot {
   const leveldb::Snapshot* snapshot;
   VALUE v_db;
 } bound_snapshot;
+extern const rb_data_type_t bound_snapshot_type;
 
 static void db_free(bound_db* db) {
   if(db->db != NULL) {
@@ -67,6 +68,13 @@ static void db_free(bound_db* db) {
   }
   delete db;
 }
+
+static void bound_db_dfree(void* p) { db_free(static_cast<bound_db*>(p)); }
+static const rb_data_type_t bound_db_type = {
+  "LevelDBNative::bound_db",
+  { NULL, bound_db_dfree, NULL },
+  NULL, NULL, 0
+};
 
 static void sync_vals(VALUE opts, VALUE key, VALUE db_options, bool* pOptionVal) {
   VALUE v = rb_hash_aref(opts, key);
@@ -202,7 +210,7 @@ static void set_db_option(VALUE o_options, VALUE opts, leveldb::Options* options
 static VALUE db_make(VALUE self, VALUE v_pathname, VALUE v_options) {
   Check_Type(v_pathname, T_STRING);
 
-  auto_ptr<bound_db> db(new bound_db);
+  unique_ptr<bound_db> db(new bound_db);
   std::string pathname = std::string((char*)RSTRING_PTR(v_pathname));
 
   leveldb::Options options;
@@ -210,7 +218,7 @@ static VALUE db_make(VALUE self, VALUE v_pathname, VALUE v_options) {
   set_db_option(o_options, v_options, &options);
 
   leveldb::Status status = leveldb::DB::Open(options, pathname, &db->db);
-  VALUE o_db = Data_Wrap_Struct(self, NULL, db_free, db.release());
+  VALUE o_db = TypedData_Wrap_Struct(self, &bound_db_type, db.release());
   RAISE_ON_ERROR(status);
 
   rb_iv_set(o_db, "@options", o_options);
@@ -222,7 +230,7 @@ static VALUE db_make(VALUE self, VALUE v_pathname, VALUE v_options) {
 
 static VALUE db_close(VALUE self) {
   bound_db* db;
-  Data_Get_Struct(self, bound_db, db);
+  TypedData_Get_Struct(self, bound_db, &bound_db_type, db);
 
   if(db->db != NULL) {
     delete db->db;
@@ -246,7 +254,7 @@ static leveldb::ReadOptions parse_read_options(VALUE options) {
 
     if(!NIL_P(v_snapshot)) {
       bound_snapshot* sn;
-      Data_Get_Struct(v_snapshot, bound_snapshot, sn);
+      TypedData_Get_Struct(v_snapshot, bound_snapshot, &bound_snapshot_type, sn);
       readOptions.snapshot = sn->snapshot;
     }
   }
@@ -299,7 +307,7 @@ static VALUE db_get(int argc, VALUE* argv, VALUE self) {
   leveldb::ReadOptions readOptions = parse_read_options(v_options);
 
   bound_db* db;
-  Data_Get_Struct(self, bound_db, db);
+  TypedData_Get_Struct(self, bound_db, &bound_db_type, db);
 
   leveldb::Slice key = RUBY_STRING_TO_SLICE(v_key);
   std::string value;
@@ -317,7 +325,7 @@ static VALUE db_delete(int argc, VALUE* argv, VALUE self) {
   leveldb::WriteOptions writeOptions = parse_write_options(v_options);
 
   bound_db* db;
-  Data_Get_Struct(self, bound_db, db);
+  TypedData_Get_Struct(self, bound_db, &bound_db_type, db);
 
   leveldb::Slice key = RUBY_STRING_TO_SLICE(v_key);
   std::string value;
@@ -335,7 +343,7 @@ static VALUE db_exists(VALUE self, VALUE v_key) {
   Check_Type(v_key, T_STRING);
 
   bound_db* db;
-  Data_Get_Struct(self, bound_db, db);
+  TypedData_Get_Struct(self, bound_db, &bound_db_type, db);
 
   leveldb::Slice key = RUBY_STRING_TO_SLICE(v_key);
   std::string value;
@@ -380,7 +388,7 @@ static VALUE db_put(int argc, VALUE* argv, VALUE self) {
   leveldb::WriteOptions writeOptions = parse_write_options(v_options);
 
   bound_db* db;
-  Data_Get_Struct(self, bound_db, db);
+  TypedData_Get_Struct(self, bound_db, &bound_db_type, db);
 
   leveldb::Slice key = RUBY_STRING_TO_SLICE(v_key);
   leveldb::Slice value = RUBY_STRING_TO_SLICE(v_value);
@@ -395,7 +403,7 @@ static VALUE db_size(VALUE self) {
   long count = 0;
 
   bound_db* db;
-  Data_Get_Struct(self, bound_db, db);
+  TypedData_Get_Struct(self, bound_db, &bound_db_type, db);
   leveldb::Iterator* it = db->db->NewIterator(uncached_read_options);
 
   // apparently this is how we have to do it. slow and painful!
@@ -424,13 +432,20 @@ static void current_iteration_free(current_iteration* iter) {
   delete iter;
 }
 
+static void current_iteration_dfree(void* p) { current_iteration_free(static_cast<current_iteration*>(p)); }
+static const rb_data_type_t current_iteration_type = {
+  "LevelDBNative::current_iteration",
+  { NULL, current_iteration_dfree, NULL },
+  NULL, NULL, 0
+};
+
 static VALUE iter_make(VALUE klass, VALUE db, VALUE options) {
   if(c_db != rb_funcall(db, k_class, 0)) {
     rb_raise(rb_eArgError, "db must be a LevelDB::DB");
   }
 
   bound_db* b_db;
-  Data_Get_Struct(db, bound_db, b_db);
+  TypedData_Get_Struct(db, bound_db, &bound_db_type, b_db);
 
   leveldb::ReadOptions read_options = parse_read_options(options);
   read_options.fill_cache = false;
@@ -441,7 +456,7 @@ static VALUE iter_make(VALUE klass, VALUE db, VALUE options) {
   iter->checked_valid = 0;
   iter->iterator = b_db->db->NewIterator(read_options);
 
-  VALUE o_iter = Data_Wrap_Struct(klass, NULL, current_iteration_free, iter);
+  VALUE o_iter = TypedData_Wrap_Struct(klass, &current_iteration_type, iter);
 
   VALUE argv[2];
   argv[0] = db;
@@ -458,7 +473,7 @@ static VALUE iter_init(VALUE self, VALUE db, VALUE options) {
 
   rb_iv_set(self, "@db", db);
   current_iteration* iter;
-  Data_Get_Struct(self, current_iteration, iter);
+  TypedData_Get_Struct(self, current_iteration, &current_iteration_type, iter);
 
   VALUE key_from = Qnil;
   VALUE key_to = Qnil;
@@ -529,7 +544,7 @@ static bool iter_valid(current_iteration* iter) {
 
 static VALUE iter_invalid_reason(VALUE self) {
   current_iteration* iter;
-  Data_Get_Struct(self, current_iteration, iter);
+  TypedData_Get_Struct(self, current_iteration, &current_iteration_type, iter);
   if(iter_valid(iter)) {
     return Qnil;
   } else {
@@ -554,7 +569,7 @@ static void iter_scan_iterator(current_iteration* iter) {
 
 static VALUE iter_peek(VALUE self) {
   current_iteration* iter;
-  Data_Get_Struct(self, current_iteration, iter);
+  TypedData_Get_Struct(self, current_iteration, &current_iteration_type, iter);
   if(iter_valid(iter)) {
     return iter_next_value(iter);
   } else {
@@ -564,7 +579,7 @@ static VALUE iter_peek(VALUE self) {
 
 static VALUE iter_scan(VALUE self) {
   current_iteration* iter;
-  Data_Get_Struct(self, current_iteration, iter);
+  TypedData_Get_Struct(self, current_iteration, &current_iteration_type, iter);
   if(iter_valid(iter))
     iter_scan_iterator(iter);
   return Qnil;
@@ -572,7 +587,7 @@ static VALUE iter_scan(VALUE self) {
 
 static VALUE iter_next(VALUE self) {
   current_iteration* iter;
-  Data_Get_Struct(self, current_iteration, iter);
+  TypedData_Get_Struct(self, current_iteration, &current_iteration_type, iter);
 
   VALUE arr = Qnil;
 
@@ -586,7 +601,7 @@ static VALUE iter_next(VALUE self) {
 
 static VALUE iter_each(VALUE self) {
   current_iteration* iter;
-  Data_Get_Struct(self, current_iteration, iter);
+  TypedData_Get_Struct(self, current_iteration, &current_iteration_type, iter);
 
   while(iter_valid(iter)) {
     rb_yield(iter_next_value(iter));
@@ -606,11 +621,18 @@ static void batch_free(bound_batch* batch) {
   delete batch;
 }
 
+static void bound_batch_dfree(void* p) { batch_free(static_cast<bound_batch*>(p)); }
+static const rb_data_type_t bound_batch_type = {
+  "LevelDBNative::bound_batch",
+  { NULL, bound_batch_dfree, NULL },
+  NULL, NULL, 0
+};
+
 static VALUE batch_make(VALUE klass) {
   bound_batch* batch = new bound_batch;
   batch->batch = leveldb::WriteBatch();
 
-  VALUE o_batch = Data_Wrap_Struct(klass, NULL, batch_free, batch);
+  VALUE o_batch = TypedData_Wrap_Struct(klass, &bound_batch_type, batch);
   VALUE argv[0];
   rb_obj_call_init(o_batch, 0, argv);
 
@@ -622,7 +644,7 @@ static VALUE batch_put(VALUE self, VALUE v_key, VALUE v_value) {
   Check_Type(v_value, T_STRING);
 
   bound_batch* batch;
-  Data_Get_Struct(self, bound_batch, batch);
+  TypedData_Get_Struct(self, bound_batch, &bound_batch_type, batch);
   batch->batch.Put(RUBY_STRING_TO_SLICE(v_key), RUBY_STRING_TO_SLICE(v_value));
 
   return v_value;
@@ -631,7 +653,7 @@ static VALUE batch_put(VALUE self, VALUE v_key, VALUE v_value) {
 static VALUE batch_delete(VALUE self, VALUE v_key) {
   Check_Type(v_key, T_STRING);
   bound_batch* batch;
-  Data_Get_Struct(self, bound_batch, batch);
+  TypedData_Get_Struct(self, bound_batch, &bound_batch_type, batch);
   batch->batch.Delete(RUBY_STRING_TO_SLICE(v_key));
   return Qtrue;
 }
@@ -643,8 +665,8 @@ static VALUE db_batch(int argc, VALUE* argv, VALUE self) {
 
   bound_batch* batch;
   bound_db* db;
-  Data_Get_Struct(o_batch, bound_batch, batch);
-  Data_Get_Struct(self, bound_db, db);
+  TypedData_Get_Struct(o_batch, bound_batch, &bound_batch_type, batch);
+  TypedData_Get_Struct(self, bound_db, &bound_db_type, db);
 
   VALUE v_options;
   rb_scan_args(argc, argv, "01", &v_options);
@@ -666,7 +688,7 @@ static void bound_snapshot_free(bound_snapshot* b_sn) {
   if (b_sn->snapshot) {
 #endif
     bound_db* b_db;
-    Data_Get_Struct(b_sn->v_db, bound_db, b_db);
+    TypedData_Get_Struct(b_sn->v_db, bound_db, &bound_db_type, b_db);
     b_db->db->ReleaseSnapshot(b_sn->snapshot);
   }
   // If not rb_during_gc, then ruby vm is finalizing, and db either has been freed
@@ -677,18 +699,26 @@ static void bound_snapshot_free(bound_snapshot* b_sn) {
   delete b_sn;
 }
 
+static void bound_snapshot_dfree(void* p) { bound_snapshot_free(static_cast<bound_snapshot*>(p)); }
+static void bound_snapshot_dmark(void* p) { bound_snapshot_mark(static_cast<bound_snapshot*>(p)); }
+const rb_data_type_t bound_snapshot_type = {
+  "LevelDBNative::bound_snapshot",
+  { bound_snapshot_dmark, bound_snapshot_dfree, NULL },
+  NULL, NULL, 0
+};
+
 static VALUE snapshot_make(VALUE klass, VALUE v_db) {
   if (c_db != rb_funcall(v_db, k_class, 0)) {
     rb_raise(rb_eArgError, "db must be a LevelDB::DB");
   }
 
   bound_db* b_db;
-  Data_Get_Struct(v_db, bound_db, b_db);
+  TypedData_Get_Struct(v_db, bound_db, &bound_db_type, b_db);
 
   bound_snapshot* b_sn = new bound_snapshot;
   b_sn->snapshot = b_db->db->GetSnapshot();
   b_sn->v_db = v_db;
-  VALUE o_snapshot = Data_Wrap_Struct(klass, bound_snapshot_mark, bound_snapshot_free, b_sn);
+  VALUE o_snapshot = TypedData_Wrap_Struct(klass, &bound_snapshot_type, b_sn);
 
   VALUE argv[1];
   argv[0] = v_db;
@@ -709,7 +739,7 @@ static VALUE snapshot_init(VALUE self, VALUE v_db) {
  */
 static VALUE snapshot_db(VALUE self) {
   bound_snapshot* b_sn;
-  Data_Get_Struct(self, bound_snapshot, b_sn);
+  TypedData_Get_Struct(self, bound_snapshot, &bound_snapshot_type, b_sn);
   return b_sn->v_db;
 }
 
@@ -724,11 +754,11 @@ static VALUE snapshot_db(VALUE self) {
  */
 static VALUE snapshot_release(VALUE self) {
   bound_snapshot* b_sn;
-  Data_Get_Struct(self, bound_snapshot, b_sn);
+  TypedData_Get_Struct(self, bound_snapshot, &bound_snapshot_type, b_sn);
 
   if (b_sn->snapshot) {
     bound_db* b_db;
-    Data_Get_Struct(b_sn->v_db, bound_db, b_db);
+    TypedData_Get_Struct(b_sn->v_db, bound_db, &bound_db_type, b_db);
     b_db->db->ReleaseSnapshot(b_sn->snapshot);
     b_sn->snapshot = NULL;
   }
@@ -744,7 +774,7 @@ static VALUE snapshot_release(VALUE self) {
  */
 static VALUE snapshot_released(VALUE self) {
   bound_snapshot* b_sn;
-  Data_Get_Struct(self, bound_snapshot, b_sn);
+  TypedData_Get_Struct(self, bound_snapshot, &bound_snapshot_type, b_sn);
   return b_sn->snapshot ? Qfalse : Qtrue;
 }
 
@@ -758,7 +788,7 @@ static VALUE snapshot_exists(VALUE self, VALUE v_key) {
   Check_Type(v_key, T_STRING);
 
   bound_snapshot* b_sn;
-  Data_Get_Struct(self, bound_snapshot, b_sn);
+  TypedData_Get_Struct(self, bound_snapshot, &bound_snapshot_type, b_sn);
 
   leveldb::Slice key = RUBY_STRING_TO_SLICE(v_key);
   std::string value;
@@ -766,7 +796,7 @@ static VALUE snapshot_exists(VALUE self, VALUE v_key) {
   options.snapshot = b_sn->snapshot;
 
   bound_db* b_db;
-  Data_Get_Struct(b_sn->v_db, bound_db, b_db);
+  TypedData_Get_Struct(b_sn->v_db, bound_db, &bound_db_type, b_db);
   leveldb::Status status = b_db->db->Get(options, key, &value);
 
   if(status.IsNotFound()) return Qfalse;
@@ -801,6 +831,7 @@ void Init_leveldb_native() {
   m_leveldb = rb_define_module("LevelDBNative");
 
   c_db = rb_define_class_under(m_leveldb, "DB", rb_cObject);
+  rb_undef_alloc_func(c_db);
   rb_define_singleton_method(c_db, "make", RUBY_METHOD_FUNC(db_make), 2);
   rb_define_method(c_db, "initialize", RUBY_METHOD_FUNC(db_init), 1);
   rb_define_method(c_db, "get", RUBY_METHOD_FUNC(db_get), -1);
@@ -812,6 +843,7 @@ void Init_leveldb_native() {
   rb_define_method(c_db, "batch", RUBY_METHOD_FUNC(db_batch), -1);
 
   c_iter = rb_define_class_under(m_leveldb, "Iterator", rb_cObject);
+  rb_undef_alloc_func(c_iter);
   rb_define_singleton_method(c_iter, "make", RUBY_METHOD_FUNC(iter_make), 2);
   rb_define_method(c_iter, "initialize", RUBY_METHOD_FUNC(iter_init), 2);
   rb_define_method(c_iter, "each", RUBY_METHOD_FUNC(iter_each), 0);
@@ -821,6 +853,7 @@ void Init_leveldb_native() {
   rb_define_method(c_iter, "invalid_reason", RUBY_METHOD_FUNC(iter_invalid_reason), 0);
 
   c_batch = rb_define_class_under(m_leveldb, "WriteBatch", rb_cObject);
+  rb_undef_alloc_func(c_batch);
   rb_define_singleton_method(c_batch, "make", RUBY_METHOD_FUNC(batch_make), 0);
   rb_define_method(c_batch, "put", RUBY_METHOD_FUNC(batch_put), 2);
   rb_define_method(c_batch, "delete", RUBY_METHOD_FUNC(batch_delete), 1);
@@ -828,6 +861,7 @@ void Init_leveldb_native() {
   c_db_options = rb_define_class_under(m_leveldb, "Options", rb_cObject);
 
   c_snapshot = rb_define_class_under(m_leveldb, "Snapshot", rb_cObject);
+  rb_undef_alloc_func(c_snapshot);
   rb_define_singleton_method(c_snapshot, "make", RUBY_METHOD_FUNC(snapshot_make), 1);
   rb_define_method(c_snapshot, "initialize", RUBY_METHOD_FUNC(snapshot_init), 1);
   rb_define_method(c_snapshot, "db", RUBY_METHOD_FUNC(snapshot_db), 0);

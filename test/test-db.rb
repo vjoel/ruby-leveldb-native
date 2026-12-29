@@ -31,7 +31,7 @@ class TestDB < Minitest::Test
     assert db.exists?("k")
 
     db.delete "k"
-    assert_equal nil, db["k"]
+    assert_nil db["k"]
     refute db.exists?("k")
   end
   
